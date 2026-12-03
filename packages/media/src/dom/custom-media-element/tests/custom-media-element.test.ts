@@ -199,6 +199,33 @@ class TrackingVideoHost extends HTMLVideoAdapter {
   destroy() {}
 }
 
+const ABSENT_SRC = Symbol.for('videojs.media.absentSrc');
+
+class EmptySrcAwareHost extends HTMLVideoAdapter {
+  srcWrites: string[] = [];
+  absentCalls = 0;
+  #src = '';
+
+  constructor() {
+    super();
+    Object.defineProperty(this, ABSENT_SRC, {
+      configurable: true,
+      value: () => {
+        this.absentCalls += 1;
+      },
+    });
+  }
+
+  override get src() {
+    return this.#src;
+  }
+
+  override set src(value: string) {
+    this.srcWrites.push(value);
+    this.#src = value;
+  }
+}
+
 function defineTrackingVideoElement() {
   const tag = `test-video-${++tagCounter}`;
   const Ctor = CustomMediaElement('video', TrackingVideoHost);
@@ -944,6 +971,28 @@ describe('CustomMediaElement', () => {
       }
 
       expect(el.adapter.calls).toEqual(rows.map(({ property, value }) => `set:${property}:${value}`));
+    });
+
+    it('sends a removed src to the adapter clear and repeats an empty src', () => {
+      const tag = `test-video-${++tagCounter}`;
+      const Ctor = CustomMediaElement('video', EmptySrcAwareHost);
+
+      customElements.define(tag, Ctor);
+
+      const el = create({ Ctor, tag });
+      const host = el.adapter as EmptySrcAwareHost;
+
+      el.src = '';
+      el.src = '';
+      expect(host.srcWrites).toEqual(['', '']);
+      expect(host.absentCalls).toBe(0);
+      expect(el.getAttribute('src')).toBe('');
+
+      el.src = 'video.mp4';
+      el.removeAttribute('src');
+
+      expect(host.absentCalls).toBe(1);
+      expect(host.srcWrites).toEqual(['', '', 'video.mp4']);
     });
 
     it('setting the same attribute value does not re-trigger the PlaybackAdapter setter', () => {

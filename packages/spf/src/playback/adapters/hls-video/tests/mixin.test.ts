@@ -12,7 +12,8 @@
  *
  * Future: consider web-platform-tests (wpt) fixtures for deeper spec coverage.
  */
-import type { MediaCrossOriginType } from '@videojs/media';
+import { MediaError, type MediaCrossOriginType } from '@videojs/media';
+import { CustomMediaElement } from '@videojs/media/dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 
 import {
@@ -144,6 +145,22 @@ describe('HlsVideoAdapterCore', () => {
   // ---------------------------------------------------------------------------
   // src — synchronous IDL attribute reflection (WHATWG §4.8.11.2)
   // ---------------------------------------------------------------------------
+  function createHlsVideo() {
+    const tag = 'test-hls-video-empty-src';
+
+    if (!customElements.get(tag)) customElements.define(tag, CustomMediaElement('video', HlsVideoAdapter));
+
+    const video = document.createElement(tag) as HTMLElement & {
+      src: string;
+      error: { code: number } | null;
+      source: { src: string } | null;
+      load(): void;
+    };
+
+    document.body.appendChild(video);
+    return video;
+  }
+
   describe('src', () => {
     // Resolved against the document base URL, as `<video src>` is: a site-relative
     // source used to reach the engine raw, where the parser threw on it as a base.
@@ -229,6 +246,39 @@ describe('HlsVideoAdapterCore', () => {
       media.src = 'https://example.com/v.m3u8';
       media.src = '';
       expect(media.engine.state.presentation.get()?.url).toBeFalsy();
+    });
+
+    it('fires MEDIA_ERR_SRC_NOT_SUPPORTED when src is an empty string', async () => {
+      const video = createHlsVideo();
+      const errors: Event[] = [];
+
+      video.addEventListener('error', (event) => errors.push(event));
+      video.src = '';
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(errors).toHaveLength(1);
+      expect(video.error?.code).toBe(MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED);
+
+      video.src = '';
+      expect(errors).toHaveLength(2);
+      video.remove();
+    });
+
+    it('does not fail resource selection when the source is dropped without an empty src', async () => {
+      const video = createHlsVideo();
+      const errors: Event[] = [];
+
+      video.addEventListener('error', (event) => errors.push(event));
+      video.load();
+      video.src = 'https://example.com/v.m3u8';
+      video.removeAttribute('src');
+      video.source = { src: 'https://example.com/v.m3u8' };
+      video.source = null;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(errors).toHaveLength(0);
+      expect(video.error).toBeNull();
+      video.remove();
     });
 
     it('leaves engine presentation state alone when src is set to the URL already playing', () => {

@@ -2,6 +2,7 @@ import {
   adapterTypeForMimeType,
   type DrmSystemsConfig,
   type ErrorLike,
+  MediaError,
   type MediaCrossOriginType,
   type MediaStreamType,
   MediaStreamTypes,
@@ -145,6 +146,8 @@ export function SpfPlaybackMixin<Base extends Constructor<AnyHTMLMediaAdapter>, 
     #delegate: Delegate | null = null;
     #mediaElement: HTMLMediaElement | null = null;
     #source: SpfPlaybackSource | null = DEFAULT_PROPS.source;
+    /** Empty-string `src` failure. Kept off the delegate so unloading the source cannot clear it. */
+    #emptySrcError: MediaError | null = null;
     #preload = DEFAULT_PROPS.preload;
     #streamType: MediaStreamType = DEFAULT_PROPS.streamType;
     #isUserStreamType = false;
@@ -155,6 +158,11 @@ export function SpfPlaybackMixin<Base extends Constructor<AnyHTMLMediaAdapter>, 
      * itself, so the author's intent has to reach SPF rather than the element.
      */
     #authorDisableRemotePlayback?: boolean;
+
+    constructor(...args: any[]) {
+      super(...args);
+      this.#installEmptySrcHooks();
+    }
 
     attach(target: HTMLMediaElement) {
       this.#mediaElement = target;
@@ -198,8 +206,8 @@ export function SpfPlaybackMixin<Base extends Constructor<AnyHTMLMediaAdapter>, 
       return getMediaEngineName(this.#delegate);
     }
 
-    get error(): Spf['error'] | NativeHlsAdapter['error'] {
-      return this.#delegate?.error ?? null;
+    get error(): Spf['error'] | NativeHlsAdapter['error'] | MediaError {
+      return this.#emptySrcError ?? this.#delegate?.error ?? null;
     }
 
     /** Populated only while SPF plays; otherwise `undefined`. */
@@ -239,6 +247,16 @@ export function SpfPlaybackMixin<Base extends Constructor<AnyHTMLMediaAdapter>, 
     }
 
     set src(src: string) {
+      if (src === '') {
+        this.#failEmptySrc(() => this.#commitSrc(src));
+        return;
+      }
+
+      this.#emptySrcError = null;
+      this.#commitSrc(src);
+    }
+
+    #commitSrc(src: string): void {
       const { type, preferPlayback } = this.#source ?? {};
       const next: SpfPlaybackSource = {
         ...(type && { type }),
@@ -261,6 +279,7 @@ export function SpfPlaybackMixin<Base extends Constructor<AnyHTMLMediaAdapter>, 
       const source = value ?? null;
       if (source === this.#source) return;
 
+      this.#emptySrcError = null;
       this.#source = source;
       this.#syncDelegate();
 
@@ -346,6 +365,35 @@ export function SpfPlaybackMixin<Base extends Constructor<AnyHTMLMediaAdapter>, 
      * Hand the source to the delegate that can play it, replacing the delegate only when the path changes. A cleared
      * source goes to whichever delegate is there, so it unloads without deciding anything.
      */
+    #installEmptySrcHooks(): void {
+      const absent = Symbol.for('videojs.media.absentSrc');
+      const fail = Symbol.for('videojs.media.runEmptySrcFailure');
+      const clear = Symbol.for('videojs.media.clearEmptySrcFailure');
+
+      Object.defineProperty(this, absent, { configurable: true, value: () => this.#absentSrc() });
+      Object.defineProperty(this, fail, {
+        configurable: true,
+        value: (assign: () => void) => this.#failEmptySrc(assign),
+      });
+      Object.defineProperty(this, clear, { configurable: true, value: () => this.#clearEmptySrc() });
+    }
+
+    #absentSrc(): void {
+      this.#clearEmptySrc();
+      this.#commitSrc('');
+    }
+
+    #clearEmptySrc(): void {
+      this.#emptySrcError = null;
+    }
+
+    /** `src=""` fails resource selection after `assign` tears the current source down. The engine stays. */
+    #failEmptySrc(assign: () => void): void {
+      assign();
+      this.#emptySrcError = new MediaError(undefined, MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED);
+      this.dispatchEvent(new Event('error'));
+    }
+
     #syncDelegate() {
       const { src, type, preferPlayback, drm } = this.#source ?? {};
 

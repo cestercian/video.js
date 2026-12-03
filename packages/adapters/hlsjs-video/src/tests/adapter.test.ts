@@ -143,6 +143,44 @@ describe('HlsJsAdapter', () => {
     });
   });
 
+  describe('empty src', () => {
+    function createVideo() {
+      const video = document.createElement('test-airplay-video') as HTMLVideoElement;
+      const errors: Event[] = [];
+
+      video.addEventListener('error', (event) => errors.push(event));
+      document.body.appendChild(video);
+
+      return { video, errors };
+    }
+
+    it('fires MEDIA_ERR_SRC_NOT_SUPPORTED when src is an empty string', async () => {
+      const { video, errors } = createVideo();
+
+      video.src = '';
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(errors).toHaveLength(1);
+      expect(video.error?.code).toBe(MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED);
+
+      video.src = '';
+      expect(errors).toHaveLength(2);
+      expect(video.error?.code).toBe(MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED);
+    });
+
+    it('does not fail resource selection when the source is dropped without an empty src', () => {
+      const { video, errors } = createVideo();
+
+      video.load();
+      video.src = 'https://example.com/video.m3u8';
+      (video as HTMLVideoElement & { source: unknown }).source = null;
+      video.removeAttribute('src');
+
+      expect(errors).toHaveLength(0);
+      expect(video.error).toBeNull();
+    });
+  });
+
   describe('source', () => {
     it('recreates the engine when new engine options are assigned', () => {
       const { media, video } = setup();

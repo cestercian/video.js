@@ -78,6 +78,22 @@ export function MuxMixin<Base extends Constructor<any>, Source extends MuxSource
       if (this.#refreshContentData()) this.dispatchEvent?.(new Event('contentdatachange'));
     });
 
+    constructor(...args: any[]) {
+      super(...args);
+      // Removal is teardown. The base hook would clear only the playback source and leave Mux identity behind.
+      Object.defineProperty(this, Symbol.for('videojs.media.absentSrc'), {
+        configurable: true,
+        value: () => {
+          this.#assignSrc('');
+          const clear = (this as unknown as Record<symbol, (() => void) | undefined>)[
+            Symbol.for('videojs.media.clearEmptySrcFailure')
+          ];
+
+          clear?.();
+        },
+      });
+    }
+
     destroy() {
       this.#metadata.destroy();
       super.destroy?.();
@@ -97,6 +113,21 @@ export function MuxMixin<Base extends Constructor<any>, Source extends MuxSource
     }
 
     set src(value: string) {
+      if (value === '') {
+        const fail = (this as unknown as Record<symbol, ((assign: () => void) => void) | undefined>)[
+          Symbol.for('videojs.media.runEmptySrcFailure')
+        ];
+
+        if (fail) {
+          fail(() => this.#assignSrc(value));
+          return;
+        }
+      }
+
+      this.#assignSrc(value);
+    }
+
+    #assignSrc(value: string): void {
       const parsed = parseMuxVideoURL(value);
       // A URL already describing the current source leaves it alone, compared in
       // its canonical `.m3u8` form. The elements reflect the derived `src` back to

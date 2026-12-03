@@ -1,4 +1,10 @@
-import { type MediaCrossOriginType, type MediaStreamType, MediaStreamTypes, toMediaCrossOrigin } from '@videojs/media';
+import {
+  MediaError,
+  type MediaCrossOriginType,
+  type MediaStreamType,
+  MediaStreamTypes,
+  toMediaCrossOrigin,
+} from '@videojs/media';
 import { onEvent } from '@videojs/utils/dom';
 import type { Constructor, MixinReturn } from '@videojs/utils/types';
 
@@ -214,6 +220,8 @@ export function HlsVideoMixin<Base extends Constructor<any>>(BaseClass: Base) {
     #isUserStreamType = false;
     #targetLiveWindow = Number.NaN;
     #error: HlsVideoMediaError | null = null;
+    /** Empty-string `src` failure. Kept off `#error` so the engine's error effect cannot clear it. */
+    #emptySrcError: HlsVideoMediaError | null = null;
     /**
      * The _reported_ condition currently surfaced, which is what the re-fire latch keys on. Not `#error.code`: that's
      * the code this adapter chose to surface, and a later cause can change the choice for a condition already
@@ -275,6 +283,8 @@ export function HlsVideoMixin<Base extends Constructor<any>>(BaseClass: Base) {
 
         this.#setError(firstFatal(errors, FATAL_SVTA_CODES), errors);
       });
+
+      this.#installEmptySrcHooks();
     }
 
     /**
@@ -299,7 +309,7 @@ export function HlsVideoMixin<Base extends Constructor<any>>(BaseClass: Base) {
      * hadn't. Resets per source. Fires `'error'` when set.
      */
     get error(): HlsVideoMediaError | null {
-      return this.#error;
+      return this.#emptySrcError ?? this.#error;
     }
 
     /**
@@ -507,9 +517,11 @@ export function HlsVideoMixin<Base extends Constructor<any>>(BaseClass: Base) {
     // Each assignment overwrites the engine's presentation state in place. The
     // resolver FSM routes back through teardown → rebuild on the same engine,
     // mirroring how the browser's load algorithm resets media state on src change
-    // — without recreating the engine or re-capturing its signals. Setting an
-    // empty src un-resolves the presentation, tearing the current source down to
-    // the engine's fresh-but-attached "no source" state.
+    // — without recreating the engine or re-capturing its signals.
+    //
+    // An empty string fails resource selection (MEDIA_ERR_SRC_NOT_SUPPORTED),
+    // including when nothing was loaded. Removing the attribute, or setting
+    // `source` to null, only un-resolves the presentation.
     // -------------------------------------------------------------------------
 
     get src(): string {
@@ -517,6 +529,16 @@ export function HlsVideoMixin<Base extends Constructor<any>>(BaseClass: Base) {
     }
 
     set src(value: string) {
+      if (value === '') {
+        this.#failEmptySrc(() => this.#commitSrc(value));
+        return;
+      }
+
+      this.#emptySrcError = null;
+      this.#commitSrc(value);
+    }
+
+    #commitSrc(value: string): void {
       // Resolved against the runtime's base URL before anything compares or
       // stores it, as `<video src>` is against the node document: `src` reads
       // back absolute, and a relative URL names the same asset as its absolute
@@ -550,6 +572,7 @@ export function HlsVideoMixin<Base extends Constructor<any>>(BaseClass: Base) {
       const source = value ?? null;
       if (source === this.#source) return;
 
+      this.#emptySrcError = null;
       this.#source = source;
       this.#applySrc(source?.src ?? '');
       this.dispatchEvent?.(new Event('sourcechange'));
@@ -560,6 +583,36 @@ export function HlsVideoMixin<Base extends Constructor<any>>(BaseClass: Base) {
      * set from a fresh object every time, so re-resolving an unchanged URL would restart playback — which is what
      * changing only the licensing half of a source would otherwise cause.
      */
+    #installEmptySrcHooks(): void {
+      const absent = Symbol.for('videojs.media.absentSrc');
+      const fail = Symbol.for('videojs.media.runEmptySrcFailure');
+      const clear = Symbol.for('videojs.media.clearEmptySrcFailure');
+
+      Object.defineProperty(this, absent, { configurable: true, value: () => this.#absentSrc() });
+      Object.defineProperty(this, fail, {
+        configurable: true,
+        value: (assign: () => void) => this.#failEmptySrc(assign),
+      });
+      Object.defineProperty(this, clear, { configurable: true, value: () => this.#clearEmptySrc() });
+    }
+
+    /** Removing the `src` attribute tears the source down and does not fail selection. */
+    #absentSrc(): void {
+      this.#clearEmptySrc();
+      this.#commitSrc('');
+    }
+
+    #clearEmptySrc(): void {
+      this.#emptySrcError = null;
+    }
+
+    /** `src=""` fails resource selection after `assign` tears the current source down. */
+    #failEmptySrc(assign: () => void): void {
+      assign();
+      this.#emptySrcError = new MediaError(undefined, MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED);
+      this.dispatchEvent?.(new Event('error'));
+    }
+
     #applySrc(value: string): void {
       // Resolved here as well as in the `src` setter: `source` hands its URL
       // straight through, and resolving an absolute URL is the identity.

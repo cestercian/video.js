@@ -50,6 +50,22 @@ export class MuxVideoAdapter extends HlsJsAdapter implements MuxVideoAdapterProp
     if (this.#refreshContentData()) this.dispatchEvent(new Event('contentdatachange'));
   });
 
+  constructor() {
+    super();
+    // Removal is teardown. The base hook would clear only the HLS source and leave Mux identity behind.
+    Object.defineProperty(this, Symbol.for('videojs.media.absentSrc'), {
+      configurable: true,
+      value: () => {
+        this.#assignSrc('');
+        const clear = (this as unknown as Record<symbol, (() => void) | undefined>)[
+          Symbol.for('videojs.media.clearEmptySrcFailure')
+        ];
+
+        clear?.();
+      },
+    });
+  }
+
   override destroy() {
     this.#metadata.destroy();
     super.destroy();
@@ -68,6 +84,21 @@ export class MuxVideoAdapter extends HlsJsAdapter implements MuxVideoAdapterProp
   }
 
   set src(value: string) {
+    if (value === '') {
+      const fail = (this as unknown as Record<symbol, ((assign: () => void) => void) | undefined>)[
+        Symbol.for('videojs.media.runEmptySrcFailure')
+      ];
+
+      if (fail) {
+        fail(() => this.#assignSrc(value));
+        return;
+      }
+    }
+
+    this.#assignSrc(value);
+  }
+
+  #assignSrc(value: string): void {
     const parsed = parseMuxVideoURL(value);
     // A URL already describing the current source leaves it alone, compared in
     // its canonical `.m3u8` form. `<mux-video>` reflects the derived `src` back to

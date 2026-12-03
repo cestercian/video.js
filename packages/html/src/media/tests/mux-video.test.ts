@@ -1,3 +1,4 @@
+import { MediaError } from '@videojs/media';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
 
 import { MuxVideo } from '../mux-video';
@@ -16,6 +17,26 @@ afterEach(() => {
 });
 
 describe('MuxVideo', () => {
+  it('fires MEDIA_ERR_SRC_NOT_SUPPORTED when src is an empty string', async () => {
+    const el = createMuxVideo();
+    const errors: Event[] = [];
+
+    el.addEventListener('error', (event) => errors.push(event));
+    el.src = '';
+
+    expect(errors).toHaveLength(1);
+    expect(el.error?.code).toBe(MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED);
+
+    el.removeAttribute('src');
+    expect(el.error).toBeNull();
+
+    el.src = 'https://stream.mux.com/abc123.m3u8';
+    el.src = '';
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(el.error?.code).toBe(MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED);
+  });
+
   it('exposes the element source as a property, not an attribute', () => {
     const el = createMuxVideo();
 

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 
-import { SpfVideoAdapter } from '../adapter';
+import { MuxVideoAdapter, SpfVideoAdapter } from '../adapter';
 
 const HLS_URL = 'https://stream.mux.com/abc123.m3u8';
 const MP4_URL = 'https://stream.mux.com/abc123/highest.mp4';
@@ -151,6 +151,26 @@ describe('SpfVideoAdapter', () => {
 
     expect(media.engine).toBe(engine);
     expect(media.engine?.state.presentation.get()).toBeUndefined();
+  });
+
+  it('fires MEDIA_ERR_SRC_NOT_SUPPORTED for an empty src and keeps the engine', () => {
+    stubMediaSource();
+    const media = new MuxVideoAdapter();
+    const errors: Event[] = [];
+
+    media.addEventListener('error', (event) => errors.push(event));
+    media.src = HLS_URL;
+    const { engine } = media;
+
+    media.src = '';
+
+    expect(errors).toHaveLength(1);
+    expect(media.error?.code).toBe(4);
+    expect(media.engine).toBe(engine);
+    expect(media.engine?.state.presentation.get()).toBeUndefined();
+
+    media.src = 'https://stream.mux.com/def456.m3u8';
+    expect(media.error).toBeNull();
   });
 
   it('defaults preload to metadata and hands it to the engine', () => {

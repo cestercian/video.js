@@ -2,6 +2,7 @@ import {
   bridgeEvents,
   type DrmSystemsConfig,
   KeySystems,
+  MediaError,
   type MediaResolution,
   type MediaStreamType,
   MediaStreamTypes,
@@ -182,6 +183,9 @@ export class HlsJsAdapter extends HTMLVideoAdapter implements HlsJsAdapterProps 
   #delegate: HlsJsOnlyAdapter | NativeHlsAdapter | null = null;
   #mediaElement: HTMLVideoElement | null = null;
   #src = HlsJsAdapter.defaultProps.src;
+  #emptySrcError: MediaError | null = null;
+  #blockEmptyLoad = false;
+  #loadGeneration = 0;
   #source: HlsSource | null = HlsJsAdapter.defaultProps.source;
   #preload = HlsJsAdapter.defaultProps.preload;
   #streamType: StreamType = HlsJsAdapter.defaultProps.streamType;
@@ -199,6 +203,7 @@ export class HlsJsAdapter extends HTMLVideoAdapter implements HlsJsAdapterProps 
     super();
     // Cancel the native loadstart event, it's handled in the load method.
     this.addEventListener('loadstart', this.#stopTargetLoadStartEvent);
+    this.#installEmptySrcHooks();
   }
 
   attach(target: HTMLVideoElement) {
@@ -237,7 +242,7 @@ export class HlsJsAdapter extends HTMLVideoAdapter implements HlsJsAdapterProps 
   }
 
   get error() {
-    return this.#delegate?.error ?? null;
+    return this.#emptySrcError ?? this.#delegate?.error ?? null;
   }
 
   /** Populated only while the hls.js (MSE) engine is active; otherwise `undefined`. */
@@ -269,6 +274,16 @@ export class HlsJsAdapter extends HTMLVideoAdapter implements HlsJsAdapterProps 
   }
 
   set src(src: string) {
+    if (src === '') {
+      this.#failEmptySrc(() => this.#commitSrc(src));
+      return;
+    }
+
+    this.#emptySrcError = null;
+    this.#commitSrc(src);
+  }
+
+  #commitSrc(src: string): void {
     // `src` says which source to play; every other field says how to play it, so
     // they carry over.
     const { type, preferPlayback, drm, engine, maxAutoResolution, capRenditionToPlayerSize, minAutoResolution } =
@@ -307,6 +322,8 @@ export class HlsJsAdapter extends HTMLVideoAdapter implements HlsJsAdapterProps 
     // Changing anything takes a new object, so handing the same one back costs
     // nothing.
     if (source === this.#source) return;
+
+    this.#emptySrcError = null;
 
     const src = source?.src ?? '';
     const srcChanged = this.#src !== src;
@@ -514,11 +531,54 @@ export class HlsJsAdapter extends HTMLVideoAdapter implements HlsJsAdapterProps 
   };
 
   async #requestLoad() {
-    if (this.#loadRequested) return;
+    if (this.#blockEmptyLoad || this.#loadRequested) return;
+
+    const generation = this.#loadGeneration;
 
     await (this.#loadRequested = Promise.resolve());
     this.#loadRequested = null;
+
+    if (generation !== this.#loadGeneration) return;
+
     this.load();
+  }
+
+  #installEmptySrcHooks(): void {
+    const absent = Symbol.for('videojs.media.absentSrc');
+    const fail = Symbol.for('videojs.media.runEmptySrcFailure');
+    const clear = Symbol.for('videojs.media.clearEmptySrcFailure');
+
+    Object.defineProperty(this, absent, { configurable: true, value: () => this.#absentSrc() });
+    Object.defineProperty(this, fail, {
+      configurable: true,
+      value: (assign: () => void) => this.#failEmptySrc(assign),
+    });
+    Object.defineProperty(this, clear, { configurable: true, value: () => this.#clearEmptySrc() });
+  }
+
+  #absentSrc(): void {
+    this.#clearEmptySrc();
+    this.#commitSrc('');
+  }
+
+  #clearEmptySrc(): void {
+    this.#emptySrcError = null;
+  }
+
+  /** `src=""` fails resource selection. The empty URL must not be loaded: a later engine error would replace code 4. */
+  #failEmptySrc(assign: () => void): void {
+    this.#loadGeneration += 1;
+    this.#blockEmptyLoad = true;
+
+    try {
+      assign();
+    } finally {
+      this.#blockEmptyLoad = false;
+    }
+
+    this.#engineDestroy();
+    this.#emptySrcError = new MediaError(undefined, MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED);
+    this.dispatchEvent(new Event('error'));
   }
 
   #shouldEngineUpdate(nextEngineConfigKey: Record<string, any>) {

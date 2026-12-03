@@ -6,6 +6,17 @@ import type { Constructor } from '@videojs/utils/types';
 import type { TextTrackLike } from '../../core/types';
 
 /**
+ * Instance hooks an adapter may install so an empty `src` and a removed `src` attribute stay different, matching the
+ * media element load algorithm.
+ *
+ * The strings are the contract: adapters install the same `Symbol.for` keys.
+ */
+const EMPTY_SRC_ABSENT = 'videojs.media.absentSrc';
+const EMPTY_SRC_SYMBOLS = {
+  absent: Symbol.for(EMPTY_SRC_ABSENT),
+} as const;
+
+/**
  * CSS custom property names for video elements.
  *
  * @internal
@@ -235,6 +246,18 @@ export function CustomMediaElement<T extends Constructor<PlaybackAdapter>>(
                 mediaHostAttrToProp.set(attr, prop);
 
                 config.set = function (this: CustomMedia, val: any) {
+                  // `src=""` fails resource selection on every assignment. Once the
+                  // attribute is already empty, `setAttribute` does not notify again.
+                  if (
+                    prop === 'src' &&
+                    val === '' &&
+                    this.getAttribute(attr) === '' &&
+                    typeof (this.#mediaHost as Record<symbol, unknown>)[EMPTY_SRC_SYMBOLS.absent] === 'function'
+                  ) {
+                    this.#mediaHost.src = '';
+                    return;
+                  }
+
                   if (val === true || val === false || val == null) {
                     this.toggleAttribute(attr, Boolean(val));
                   } else {
@@ -401,6 +424,18 @@ export function CustomMediaElement<T extends Constructor<PlaybackAdapter>>(
 
       if (prop) {
         if (oldValue !== newValue) {
+          // A missing `src` attribute is "no source". An empty one fails selection.
+          // Adapters that report that failure install a separate clear for removal.
+          const absent =
+            prop === 'src' && newValue === null
+              ? (this.#mediaHost as Record<symbol, unknown>)[EMPTY_SRC_SYMBOLS.absent]
+              : undefined;
+
+          if (typeof absent === 'function') {
+            absent.call(this.#mediaHost);
+            return;
+          }
+
           const propConfig = (this.constructor as CustomMediaConstructor<T>).properties[prop];
 
           this.#mediaHost[prop] = propertyValueFor(newValue, this.#mediaHost[prop], propConfig);

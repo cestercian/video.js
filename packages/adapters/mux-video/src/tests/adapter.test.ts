@@ -73,6 +73,23 @@ describe('MuxVideoAdapter', () => {
     expect(media.src).toBe('');
   });
 
+  it('fires MEDIA_ERR_SRC_NOT_SUPPORTED when src is an empty string', async () => {
+    const media = new MuxVideoAdapter();
+    const errors: Event[] = [];
+
+    media.addEventListener('error', (event) => errors.push(event));
+    media.src = 'https://stream.mux.com/abc123.m3u8';
+    media.src = '';
+    await flushLoad();
+
+    expect(errors).toHaveLength(1);
+    expect(media.error?.code).toBe(4);
+    expect(media.src).toBe('');
+
+    media.src = 'https://stream.mux.com/def456.m3u8';
+    expect(media.error).toBeNull();
+  });
+
   it('derives src from the custom domain and playback params', () => {
     const media = new MuxVideoAdapter();
 
